@@ -1,0 +1,334 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+
+<title>物理いいねボタン ログアプリ</title>
+
+<style>
+body{
+    font-family:sans-serif;
+    margin:20px;
+}
+
+button{
+    padding:10px 20px;
+    margin:5px;
+    cursor:pointer;
+}
+
+#mode{
+    margin-top:15px;
+    font-size:20px;
+    font-weight:bold;
+}
+
+#likeCount{
+    color:#0066cc;
+    margin-top:10px;
+}
+
+table{
+    border-collapse:collapse;
+    width:100%;
+    margin-top:20px;
+}
+
+th,td{
+    border:1px solid #000;
+    padding:8px;
+    text-align:center;
+}
+
+th{
+    background:#e0e0e0;
+}
+</style>
+</head>
+
+<body>
+
+<h2>物理いいねボタン ログアプリ</h2>
+
+<button id="connectBtn">接続</button>
+<button id="disconnectBtn">切断</button>
+
+<br><br>
+
+<button id="recordBtn">Record (RTC同期)</button>
+<button id="sendBtn">Send</button>
+
+<button id="clearBtn">表を初期化</button>
+<button id="csvBtn">CSV保存</button>
+
+<div id="mode">
+現在モード : RECORD
+</div>
+
+<h3 id="likeCount">
+いいね数：0
+</h3>
+
+<table>
+<thead>
+<tr>
+<th>日付</th>
+<th>時刻</th>
+</tr>
+</thead>
+
+<tbody id="dataTable">
+</tbody>
+</table>
+
+<script>
+
+let port;
+let reader;
+let writer;
+
+let currentMode = "RECORD";
+
+function updateLikeCount(){
+
+    const count =
+        document.getElementById("dataTable").rows.length;
+
+    document.getElementById("likeCount").innerText =
+        "いいね数：" + count;
+}
+
+async function sendToArduino(message){
+
+    if(!writer){
+        alert("先に接続してください");
+        return;
+    }
+
+    const data =
+        new TextEncoder().encode(message);
+
+    await writer.write(data);
+}
+
+
+// 接続
+document.getElementById("connectBtn").onclick = async()=>{
+
+    try{
+
+        port = await navigator.serial.requestPort();
+
+        await port.open({
+            baudRate:9600
+        });
+
+        writer =
+            port.writable.getWriter();
+
+        readLoop();
+
+        alert("接続しました");
+
+    }catch(error){
+
+        console.error(error);
+        alert("接続に失敗しました");
+    }
+};
+
+
+// 切断
+document.getElementById("disconnectBtn").onclick = async()=>{
+
+    try{
+
+        if(reader){
+            await reader.cancel();
+            reader.releaseLock();
+        }
+
+        if(writer){
+            writer.releaseLock();
+        }
+
+        if(port){
+            await port.close();
+        }
+
+        alert("切断しました");
+
+    }catch(error){
+
+        console.error(error);
+    }
+};
+
+
+// RTC同期 + Recordモード
+document.getElementById("recordBtn").onclick = async()=>{
+
+    currentMode = "RECORD";
+
+    document.getElementById("mode").innerText =
+        "現在モード : RECORD";
+
+    const now = new Date();
+
+    const command =
+        `record,${now.getFullYear()},${now.getMonth()+1},${now.getDate()},${now.getHours()},${now.getMinutes()},${now.getSeconds()}\n`;
+
+    await sendToArduino(command);
+
+    alert("RTC同期完了");
+};
+
+
+// Sendモード
+document.getElementById("sendBtn").onclick = async()=>{
+
+    currentMode = "SEND";
+
+    document.getElementById("mode").innerText =
+        "現在モード : SEND";
+
+    await sendToArduino("send\n");
+};
+
+
+// 受信処理
+async function readLoop(){
+
+    reader =
+        port.readable.getReader();
+
+    let buffer = "";
+
+    try{
+
+        while(true){
+
+            const {value,done}
+                = await reader.read();
+
+            if(done){
+                break;
+            }
+
+            buffer +=
+                new TextDecoder().decode(value);
+
+            const lines =
+                buffer.split("\n");
+
+            buffer = lines.pop();
+
+            for(let line of lines){
+
+                line = line.trim();
+
+                if(line.length === 0)
+                    continue;
+
+                if(currentMode !== "SEND")
+                    continue;
+
+                const data =
+                    line.split(",");
+
+                if(data.length < 2)
+                    continue;
+
+                const row = `
+                <tr>
+                    <td>${data[0]}</td>
+                    <td>${data[1]}</td>
+                </tr>
+                `;
+
+                document
+                    .getElementById("dataTable")
+                    .insertAdjacentHTML(
+                        "beforeend",
+                        row
+                    );
+
+                updateLikeCount();
+            }
+        }
+
+    }catch(error){
+
+        console.error(error);
+    }
+}
+
+
+// 表初期化
+document.getElementById("clearBtn").onclick = ()=>{
+
+    if(confirm("表を初期化しますか？")){
+
+        document
+            .getElementById("dataTable")
+            .innerHTML = "";
+
+        updateLikeCount();
+    }
+};
+
+
+// CSV保存
+document.getElementById("csvBtn").onclick = ()=>{
+
+    let csv = "日付,時刻\n";
+
+    const rows =
+        document
+        .getElementById("dataTable")
+        .rows;
+
+    for(let row of rows){
+
+        csv +=
+            row.cells[0].innerText +
+            "," +
+            row.cells[1].innerText +
+            "\n";
+    }
+
+    const blob = new Blob(
+        ["\uFEFF" + csv],
+        {
+            type:"text/csv;charset=utf-8;"
+        }
+    );
+
+    const url =
+        URL.createObjectURL(blob);
+
+    const a =
+        document.createElement("a");
+
+    const now =
+        new Date();
+
+    a.download =
+        `ArduinoLog_${now.getFullYear()}${String(now.getMonth()+1).padStart(2,'0')}${String(now.getDate()).padStart(2,'0')}_${String(now.getHours()).padStart(2,'0')}${String(now.getMinutes()).padStart(2,'0')}${String(now.getSeconds()).padStart(2,'0')}.csv`;
+
+    a.href = url;
+
+    document.body.appendChild(a);
+
+    a.click();
+
+    document.body.removeChild(a);
+
+    URL.revokeObjectURL(url);
+};
+
+</script>
+
+</body>
+</html>
